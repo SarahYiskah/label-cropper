@@ -551,7 +551,15 @@ if (location.search.includes('shared') && 'caches' in window) (async () => {
   history.replaceState(null, '', location.pathname);
 })();
 if ('launchQueue' in window) launchQueue.setConsumer(async p => { if (p.files && p.files.length) loadFile(await p.files[0].getFile()) });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:'){
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(reg => {
+    // a home-screen app can stay open for days: look for a new version whenever it comes back to the front
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}) });
+  }).catch(() => {});
+  // a new version took over: reload to show it, unless a label is open (don't lose the crop)
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !page) location.reload() });
+}
 for (const id of ['size','cw','ch','rot','margin','bw','lock']) $(id).addEventListener('input', () => {
   readSettings();
   if (crop && settings.lock && id !== 'margin' && id !== 'bw') crop = fitAspect(crop, cropAspect(crop.w > crop.h), false);

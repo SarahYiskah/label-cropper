@@ -1,4 +1,4 @@
-const CACHE = 'labelcrop-v1';
+const CACHE = 'labelcrop-v2';
 const SHARE = 'labelcrop-share';
 const CORE = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
@@ -38,9 +38,9 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // App files: network first so updates arrive, cache when offline
+  // App files: network first (skipping the browser's HTTP cache) so updates arrive, cache when offline
   if (url.origin === location.origin) {
-    e.respondWith(fetch(req).then(res => {
+    e.respondWith(fetch(req, {cache: 'no-cache'}).then(res => {
       if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
       return res;
     }).catch(() => caches.match(req).then(hit => hit || caches.match('./index.html'))));
