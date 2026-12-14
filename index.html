@@ -91,6 +91,8 @@ select{flex:1}
     <div class="toolbar" id="toolbar" hidden>
       <button class="btn" id="autoBtn" title="Trim the white space around everything on the page">Auto-detect</button>
       <button class="btn" id="fullBtn">Whole page</button>
+      <button class="btn" id="turnLeft" aria-label="Rotate page left" title="Rotate page left">↺</button>
+      <button class="btn" id="turnRight" aria-label="Rotate page right" title="Rotate page right">↻</button>
       <span class="sp"></span>
       <button class="btn" id="prevPage" aria-label="Previous page">‹</button>
       <span class="pager" id="pager">Page 1 / 1</span>
@@ -189,6 +191,18 @@ const store = {
 let tall = false, lastW = 0;
 let pdf = null, img = null, pageNum = 1, page = null, pageW = 0, pageH = 0, vs = 1; // vs = view px per unit (PDF point, or image pixel)
 const numPages = () => img ? 1 : pdf.numPages;
+let turns = {}, srcImg = null; // turns: extra rotation per page (0/90/180/270) the user set with the rotate buttons
+const turn = (n = pageNum) => turns[n] || 0;
+// the image as currently rotated (a canvas when turned, else the image itself)
+function rotatedImage(){
+  const t = turn(); if (!t) return img;
+  if (srcImg && srcImg.t === t) return srcImg;
+  const w = img.naturalWidth, h = img.naturalHeight, c = document.createElement('canvas');
+  c.width = t % 180 ? h : w; c.height = t % 180 ? w : h;
+  const ctx = c.getContext('2d'); ctx.translate(c.width/2, c.height/2); ctx.rotate(t*Math.PI/180); ctx.drawImage(img, -w/2, -h/2);
+  c.t = t; return srcImg = c;
+}
+const pdfRot = () => (page.rotate + turn()) % 360;
 let crop = null; // {x,y,w,h} in PDF points (top-left origin)
 let presets = store.get('presets', []);
 
@@ -261,7 +275,7 @@ async function loadFile(f){
     catch(e){ alertBox('That file could not be opened as a PDF or image.'); return }
   }
   $('drop').hidden = true; $('viewport').hidden = false; $('toolbar').hidden = false;
-  crop = null; await showPage(1);
+  turns = {}; srcImg = null; crop = null; await showPage(1);
   autoDetect();
   if (tall) requestAnimationFrame(() => $('crop').scrollIntoView({block: 'center'}));
 }
@@ -269,8 +283,8 @@ function alertBox(msg){ $('drop').hidden = false; $('drop').querySelector('div')
 
 async function showPage(n){
   pageNum = n;
-  if (img){ page = img; pageW = img.naturalWidth; pageH = img.naturalHeight }
-  else { page = await pdf.getPage(n); const v1 = page.getViewport({scale: 1}); pageW = v1.width; pageH = v1.height }
+  if (img){ page = rotatedImage(); pageW = page.width || page.naturalWidth; pageH = page.height || page.naturalHeight }
+  else { page = await pdf.getPage(n); const v1 = page.getViewport({scale: 1, rotation: pdfRot()}); pageW = v1.width; pageH = v1.height }
   const box = $('viewport'), availW = box.clientWidth - 40, availH = Math.max(window.innerHeight - 220, 360);
   vs = Math.min(availW / pageW, availH / pageH);
   // long pages (long emails, receipts): fit the width and let the page scroll, so the label is big enough to crop
@@ -283,9 +297,9 @@ async function showPage(n){
   cv.style.width = (pageW * vs) + 'px'; cv.style.height = (pageH * vs) + 'px';
   if (img){
     cv.width = Math.max(1, Math.floor(pageW * vs * dpr)); cv.height = Math.max(1, Math.floor(pageH * vs * dpr));
-    const ctx = cv.getContext('2d'); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    const ctx = cv.getContext('2d'); ctx.imageSmoothingQuality = 'high'; ctx.drawImage(page, 0, 0, cv.width, cv.height);
   } else {
-    const v = page.getViewport({scale: vs * dpr});
+    const v = page.getViewport({scale: vs * dpr, rotation: pdfRot()});
     cv.width = Math.floor(v.width); cv.height = Math.floor(v.height);
     await page.render({canvasContext: cv.getContext('2d'), viewport: v}).promise;
   }
@@ -411,12 +425,12 @@ async function buildHiRes(){
   const dpi = 300, [lw, lh] = labelIn(), rot = rotation();
   const sw = rot % 180 ? crop.h : crop.w, sh = rot % 180 ? crop.w : crop.h;
   // a screenshot or photo: crop straight from the original pixels
-  if (img) return renderLabel(img, 1, dpi).out;
+  if (img) return renderLabel(rotatedImage(), 1, dpi).out;
   // PDF: render only the crop box (not the whole page), so long pages stay sharp.
   // phones cap canvas size, so keep that render under ~16M pixels
   let f = Math.min(8, Math.min((lw - 2*settings.margin)*dpi/sw, (lh - 2*settings.margin)*dpi/sh));
   f = Math.min(f, Math.sqrt(16e6 / (crop.w * crop.h)));
-  const v = page.getViewport({scale: f, offsetX: -crop.x*f, offsetY: -crop.y*f}), cv = document.createElement('canvas');
+  const v = page.getViewport({scale: f, rotation: pdfRot(), offsetX: -crop.x*f, offsetY: -crop.y*f}), cv = document.createElement('canvas');
   cv.width = Math.ceil(crop.w*f); cv.height = Math.ceil(crop.h*f);
   await page.render({canvasContext: cv.getContext('2d'), viewport: v}).promise;
   const {out} = renderLabel(cv, f, dpi, crop.x, crop.y);
@@ -491,11 +505,12 @@ function applyPreset(){
   $('rot').value = settings.rot; $('margin').value = settings.margin; $('bw').checked = settings.bw; $('lock').checked = settings.lock;
   readSettings();
   const go = () => { crop = clampBox({x: p.fx*pageW, y: p.fy*pageH, w: p.fw*pageW, h: p.fh*pageH}); drawCrop() };
-  if (p.page && p.page !== pageNum && pdf && p.page <= numPages()) showPage(p.page).then(go); else go();
+  const n = p.page && pdf && p.page <= numPages() ? p.page : pageNum;
+  if (n !== pageNum || turn(n) !== (p.turn || 0)){ turns[n] = p.turn || 0; showPage(n).then(go) } else go();
 }
 $('savePreset').onclick = () => {
   const name = $('presetName').value.trim() || ('Crop ' + (presets.length + 1));
-  const entry = {name, page: pageNum, fx: crop.x/pageW, fy: crop.y/pageH, fw: crop.w/pageW, fh: crop.h/pageH, settings: {...settings}};
+  const entry = {name, page: pageNum, turn: turn(), fx: crop.x/pageW, fy: crop.y/pageH, fw: crop.w/pageW, fh: crop.h/pageH, settings: {...settings}};
   const i = presets.findIndex(p => p.name.toLowerCase() === name.toLowerCase());
   if (i >= 0) presets[i] = entry; else presets.push(entry);
   store.set('presets', presets); renderPresets();
@@ -512,7 +527,14 @@ $('file').onchange = e => { loadFile(e.target.files[0]); e.target.value = '' };
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging') });
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging') });
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('dragging'); loadFile(e.dataTransfer.files[0]) });
-$('autoBtn').onclick = autoDetect;
+$('autoBtn').onclick = () => autoDetect();
+async function turnPage(d){
+  turns[pageNum] = (turn() + d + 360) % 360;
+  await showPage(pageNum); autoDetect();
+  if (tall) requestAnimationFrame(() => $('crop').scrollIntoView({block: 'center'}));
+}
+$('turnLeft').onclick = () => turnPage(-90);
+$('turnRight').onclick = () => turnPage(90);
 $('fullBtn').onclick = () => { crop = {x:0, y:0, w:pageW, h:pageH}; if (settings.lock) crop = fitAspect(crop, cropAspect(pageW > pageH), false); drawCrop() };
 $('prevPage').onclick = () => pageNum > 1 && showPage(pageNum - 1);
 $('nextPage').onclick = () => pageNum < numPages() && showPage(pageNum + 1);
